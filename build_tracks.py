@@ -1,9 +1,14 @@
-"""Reads every tracks/*.gpx, computes stats, writes tracks.json (runs automatically on GitHub)."""
-import glob, json, math, os
+"""Reads every tracks/*.gpx, computes stats, finds photos, writes tracks.json (runs automatically on GitHub)."""
+import glob, json, math, os, re
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
 PHOTO_EXT = ('.jpg', '.jpeg', '.png', '.webp')
+UNSUPPORTED = ('.heic', '.heif')
+
+def norm(s):
+    """Lowercase, letters and digits only, so 'Wapta Traverse', 'wapta-traverse' and 'Wapta_Traverse' all match."""
+    return re.sub(r'[^a-z0-9]', '', s.lower())
 
 def haversine(a, b):
     R = 6371000
@@ -36,7 +41,22 @@ def gain_loss(eles, thr=5):
         elif d <= -thr: loss -= d; ref = e
     return gain, loss
 
-tracks = []
+def find_photos(stem):
+    """Photos live in a tracks/ folder whose name matches the GPX name (ignoring case, spaces, - and _)."""
+    target, photos, heic = norm(stem), [], 0
+    for entry in sorted(os.listdir('tracks')):
+        folder = os.path.join('tracks', entry)
+        if os.path.isdir(folder) and norm(entry) == target:
+            for d, _, files in os.walk(folder):
+                for f in files:
+                    low = f.lower()
+                    if low.endswith(PHOTO_EXT): photos.append(os.path.join(d, f).replace(os.sep, '/'))
+                    elif low.endswith(UNSUPPORTED): heic += 1
+    if heic:
+        print('  WARNING: %d HEIC/HEIF photo(s) for %s skipped - browsers cannot show them. Export as JPG first.' % (heic, stem))
+    return sorted(photos)
+
+tracks, used = [], set()
 for path in sorted(glob.glob('tracks/*.gpx')):
     try:
         pts = read_gpx(path)
@@ -48,11 +68,9 @@ for path in sorted(glob.glob('tracks/*.gpx')):
         times = [p[3] for p in pts if p[3]]
         step = max(1, len(pts) // 1000)
         sampled = pts[::step] + ([pts[-1]] if (len(pts)-1) % step else [])
-        folder = os.path.join('tracks', stem)
-        photos = []
-        if os.path.isdir(folder):
-            photos = ['tracks/%s/%s' % (stem, f) for f in sorted(os.listdir(folder))
-                      if f.lower().endswith(PHOTO_EXT)]
+        photos = find_photos(stem)
+        used.add(norm(stem))
+        print('%s: %d photos' % (stem, len(photos)))
         tracks.append({
             'name': stem.replace('_', ' ').replace('-', ' ').strip(),
             'coords': [[round(p[0], 5), round(p[1], 5)] for p in sampled],
@@ -68,6 +86,10 @@ for path in sorted(glob.glob('tracks/*.gpx')):
         })
     except Exception as e:
         print('Skipped', path, '-', e)
+
+for entry in sorted(os.listdir('tracks')):
+    if os.path.isdir(os.path.join('tracks', entry)) and norm(entry) not in used:
+        print('NOTE: folder tracks/%s does not match any .gpx name, so its photos are not used.' % entry)
 
 with open('tracks.json', 'w') as f:
     json.dump(tracks, f)
