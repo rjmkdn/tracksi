@@ -32,7 +32,7 @@ body{font-family:system-ui,sans-serif}
   <label><input type="radio" name="base" value="sat" checked> Satellite</label>
   <label><input type="radio" name="base" value="topo"> Topo</label>
   <hr>
-  <label><input type="checkbox" id="names" checked> Town &amp; road names</label>
+  <label><input type="checkbox" id="names" checked> Names (towns, roads, peaks)</label>
   <label><input type="checkbox" id="slope"> Slope angle (zoom in)</label>
   <label><input type="checkbox" id="aspect"> Aspect (zoom in)</label>
   <div class="hint">3D: hold right mouse button and move the mouse</div>
@@ -87,28 +87,48 @@ function paint(bmp, z, y, kind) {
 }));
 
 // ---- Map ----
+// Name labels: text is drawn upright on screen, so it floats above the terrain instead of bending with it
+const NAME_IDS = ['peak-dot', 'road-major', 'road-minor', 'place-major', 'place-minor', 'peak-name'];
+const sym = (id, layer, filter, minzoom, layout, paint) => ({id, type: 'symbol', source: 'ofm', 'source-layer': layer, filter, minzoom,
+  layout: Object.assign({'text-font': ['Noto Sans Regular'], 'text-padding': 2, 'text-pitch-alignment': 'viewport'}, layout),
+  paint: Object.assign({'text-color': '#fff', 'text-halo-color': 'rgba(0,0,0,.8)', 'text-halo-width': 1.5}, paint)});
 const esri = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
 const ras = (tiles, extra) => Object.assign({type: 'raster', tiles, tileSize: 256}, extra);
 const map = new maplibregl.Map({
   container: 'map',
   style: {
     version: 8,
+    glyphs: 'https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf',
     sources: {
       topo: ras(['a','b','c'].map(s => `https://${s}.tile.opentopomap.org/{z}/{x}/{y}.png`), {maxzoom: 17, attribution: '© OpenTopoMap (CC-BY-SA), © OpenStreetMap contributors'}),
       sat: ras([esri + 'World_Imagery/MapServer/tile/{z}/{y}/{x}'], {maxzoom: 17, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics'}),
-      roads: ras([esri + 'Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}'], {maxzoom: 17}),
-      places: ras([esri + 'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'], {maxzoom: 17, attribution: 'Labels © Esri'}),
+      topolow: ras([esri + 'World_Topo_Map/MapServer/tile/{z}/{y}/{x}'], {maxzoom: 17, attribution: 'Topo © Esri, USGS, NOAA'}),
+      ofm: {type: 'vector', url: 'https://tiles.openfreemap.org/planet', attribution: '© OpenMapTiles, © OpenStreetMap contributors, OpenFreeMap'},
       slope: ras(['slope://{z}/{x}/{y}'], {minzoom: 9, maxzoom: 13, attribution: 'Terrain: AWS Terrain Tiles (Mapzen, NASA, USGS)'}),
       aspect: ras(['aspect://{z}/{x}/{y}'], {minzoom: 9, maxzoom: 13}),
       dem: {type: 'raster-dem', tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], encoding: 'terrarium', tileSize: 256, maxzoom: 15}
     },
     layers: [
-      {id: 'topo', type: 'raster', source: 'topo', layout: {visibility: 'none'}},
+      {id: 'topo-low', type: 'raster', source: 'topolow', maxzoom: 10, layout: {visibility: 'none'}},
+      {id: 'topo', type: 'raster', source: 'topo', minzoom: 10, layout: {visibility: 'none'}},
       {id: 'sat', type: 'raster', source: 'sat'},
       {id: 'slope', type: 'raster', source: 'slope', layout: {visibility: 'none'}, paint: {'raster-opacity': .55}},
       {id: 'aspect', type: 'raster', source: 'aspect', layout: {visibility: 'none'}, paint: {'raster-opacity': .55}},
-      {id: 'roads', type: 'raster', source: 'roads'},
-      {id: 'places', type: 'raster', source: 'places'}
+      {id: 'peak-dot', type: 'circle', source: 'ofm', 'source-layer': 'mountain_peak', minzoom: 9,
+       filter: ['all', ['==', 'class', 'peak'], ['has', 'name']],
+       paint: {'circle-radius': 3, 'circle-color': '#fff', 'circle-stroke-color': '#000', 'circle-stroke-width': 1}},
+      sym('road-major', 'transportation_name', ['in', 'class', 'motorway', 'trunk', 'primary', 'secondary'], 9,
+          {'symbol-placement': 'line', 'text-field': ['coalesce', ['get', 'name'], ['get', 'ref']], 'text-size': 12, 'text-rotation-alignment': 'map'}),
+      sym('road-minor', 'transportation_name', ['in', 'class', 'tertiary', 'minor', 'service', 'track'], 12,
+          {'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-size': 11, 'text-rotation-alignment': 'map'}),
+      sym('place-major', 'place', ['in', 'class', 'city', 'town'], 5,
+          {'text-field': ['get', 'name'], 'text-size': ['match', ['get', 'class'], 'city', 20, 16], 'text-max-width': 8}),
+      sym('place-minor', 'place', ['in', 'class', 'village', 'hamlet'], 9,
+          {'text-field': ['get', 'name'], 'text-size': 13, 'text-max-width': 8}),
+      sym('peak-name', 'mountain_peak', ['all', ['==', 'class', 'peak'], ['has', 'name']], 9,
+          {'text-field': ['case', ['has', 'ele'], ['concat', ['get', 'name'], '\n', ['get', 'ele'], ' m'], ['get', 'name']],
+           'text-size': 12, 'text-anchor': 'top', 'text-offset': [0, .5], 'symbol-sort-key': ['get', 'rank']},
+          {'text-color': '#ffe9a8'})
     ],
     terrain: {source: 'dem', exaggeration: 1.2}
   },
@@ -132,8 +152,8 @@ function updateLegend() {
 }
 function applyLayers() {
   const base = document.querySelector('input[name=base]:checked').value;
-  show('topo', base === 'topo'); show('sat', base === 'sat');
-  show('roads', $('names').checked); show('places', $('names').checked);
+  show('topo', base === 'topo'); show('topo-low', base === 'topo'); show('sat', base === 'sat');
+  NAME_IDS.forEach(id => show(id, $('names').checked));
   show('slope', $('slope').checked); show('aspect', $('aspect').checked);
   updateLegend();
 }
@@ -172,11 +192,11 @@ map.on('load', () => {
     map.addSource('tracks', {type: 'geojson', data: {type: 'FeatureCollection', features: tracks.map((t, i) => ({
       type: 'Feature', id: i, properties: {}, geometry: {type: 'LineString', coordinates: t.coords.map(c => [c[1], c[0]])}}))}});
     const line = {'line-cap': 'round', 'line-join': 'round'};
-    map.addLayer({id: 'track-casing', type: 'line', source: 'tracks', layout: line, paint: {'line-color': '#fff', 'line-opacity': .8, 'line-width': 6}});
+    map.addLayer({id: 'track-casing', type: 'line', source: 'tracks', layout: line, paint: {'line-color': '#fff', 'line-opacity': .8, 'line-width': 6}}, 'peak-dot');
     map.addLayer({id: 'track-line', type: 'line', source: 'tracks', layout: line, paint: {
-      'line-color': ['case', ['boolean', ['feature-state', 'sel'], false], '#00b8d4', '#d81b60'],
-      'line-width': ['case', ['boolean', ['feature-state', 'sel'], false], 5, 3]}});
-    map.addLayer({id: 'track-hit', type: 'line', source: 'tracks', layout: line, paint: {'line-width': 18, 'line-opacity': 0}});
+      'line-color': ['case', ['boolean', ['feature-state', 'sel'], false], '#e53935', '#1e6fff'],
+      'line-width': ['case', ['boolean', ['feature-state', 'sel'], false], 5, 3]}}, 'peak-dot');
+    map.addLayer({id: 'track-hit', type: 'line', source: 'tracks', layout: line, paint: {'line-width': 18, 'line-opacity': 0}}, 'peak-dot');
     map.on('mouseenter', 'track-hit', () => map.getCanvas().style.cursor = 'pointer');
     map.on('mouseleave', 'track-hit', () => map.getCanvas().style.cursor = '');
     map.on('click', e => {
