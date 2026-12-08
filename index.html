@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backcountry Ski Tracks</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+html,body,#map{height:100%;margin:0}
+body{font-family:system-ui,sans-serif}
+#panel{position:absolute;z-index:1000;left:10px;bottom:30px;width:330px;max-height:70%;overflow:auto;background:#fff;color:#222;border-radius:8px;box-shadow:0 2px 12px #0006;padding:14px;display:none}
+#panel h2{margin:0 24px 8px 0;font-size:18px}
+#panel .x{position:absolute;top:6px;right:10px;border:0;background:none;font-size:24px;cursor:pointer}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.stats div{background:#f2f4f6;border-radius:6px;padding:6px 8px;font-size:13px}
+.stats b{display:block;font-size:16px}
+.photos{margin-top:10px;display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.photos img{width:100%;height:100px;object-fit:cover;border-radius:6px}
+.legend{background:#fff;padding:8px 10px;border-radius:6px;font-size:12px;line-height:1.5;box-shadow:0 1px 5px #0005}
+.legend i{display:inline-block;width:12px;height:12px;margin-right:6px;vertical-align:-1px}
+#msg{position:absolute;z-index:1000;top:10px;left:50%;transform:translateX(-50%);background:#fff;padding:8px 12px;border-radius:6px;display:none}
+@media(max-width:600px){#panel{left:0;right:0;bottom:0;width:auto;max-height:45%;border-radius:12px 12px 0 0}}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel"></div>
+<div id="msg"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// ---- Map ----
+const map = L.map('map', {
+  minZoom: 6,
+  maxBounds: [[47.5, -122], [55, -113]],   // keeps you in western Canada
+  renderer: L.canvas({tolerance: 8})
+});
+// Jasper, Banff, Yoho, Revelstoke, Selkirks, Purcells
+map.fitBounds([[49.3, -119.6], [53.3, -116.4]]);
+
+const topo = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+  maxZoom: 17, attribution: '© OpenTopoMap (CC-BY-SA), © OpenStreetMap contributors'}).addTo(map);
+const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+  maxZoom: 18, maxNativeZoom: 17, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics'});
+
+// ---- Slope angle & aspect, computed in the browser from free elevation tiles ----
+const SLOPE = [[45, [120,0,160]], [40, [220,30,30]], [35, [255,140,0]], [30, [255,230,0]], [25, [60,180,60]]];
+const ASPECT = [[59,111,212],[43,184,201],[76,175,80],[205,220,57],[255,152,0],[229,57,53],[171,71,188],[126,87,194]]; // N NE E SE S SW W NW
+const ASPECT_NAMES = ['N','NE','E','SE','S','SW','W','NW'];
+
+function paint(tile, img, c, kind) {
+  const w = 256, cv = document.createElement('canvas');
+  cv.width = cv.height = w;
+  const cx = cv.getContext('2d', {willReadFrequently: true});
+  cx.drawImage(img, 0, 0);
+  const d = cx.getImageData(0, 0, w, w).data, el = new Float32Array(w * w);
+  for (let i = 0; i < w * w; i++) el[i] = d[i*4]*256 + d[i*4+1] + d[i*4+2]/256 - 32768;
+  const lat = Math.atan(Math.sinh(Math.PI - 2*Math.PI*(c.y + .5) / 2**c.z));
+  const res = 40075016.686 * Math.cos(lat) / (w * 2**c.z);   // metres per pixel
+  const out = tile.getContext('2d'), o = out.createImageData(w, w), p = o.data;
+  for (let y = 0; y < w; y++) for (let x = 0; x < w; x++) {
+    const x0 = Math.max(x-1, 0), x1 = Math.min(x+1, w-1), y0 = Math.max(y-1, 0), y1 = Math.min(y+1, w-1);
+    const dzdx = (el[y*w+x1] - el[y*w+x0]) / ((x1-x0) * res);
+    const dzdy = (el[y1*w+x] - el[y0*w+x]) / ((y1-y0) * res);
+    const slope = Math.atan(Math.hypot(dzdx, dzdy)) * 180 / Math.PI;
+    let col = null;
+    if (kind === 'slope') { for (const [min, rgb] of SLOPE) if (slope >= min) { col = rgb; break; } }
+    else if (slope >= 15) {
+      const b = (Math.atan2(-dzdx, dzdy) * 180/Math.PI + 360) % 360;   // downslope compass bearing
+      col = ASPECT[Math.round(b / 45) % 8];
+    }
+    if (col) { const i = (y*w+x)*4; p[i] = col[0]; p[i+1] = col[1]; p[i+2] = col[2]; p[i+3] = 255; }
+  }
+  out.putImageData(o, 0, 0);
+}
+function terrainLayer(kind) {
+  const Cls = L.GridLayer.extend({
+    createTile(c, done) {
+      const tile = document.createElement('canvas');
+      tile.width = tile.height = 256;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => { try { paint(tile, img, c, kind); } catch (e) { console.error(e); } done(null, tile); };
+      img.onerror = () => done(null, tile);
+      img.src = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${c.z}/${c.x}/${c.y}.png`;
+      return tile;
+    }
+  });
+  return new Cls({minZoom: 9, maxNativeZoom: 13, maxZoom: 18, opacity: .55,
+                  attribution: 'Terrain: AWS Terrain Tiles (Mapzen, NASA, USGS)'});
+}
+const slopeLayer = terrainLayer('slope'), aspectLayer = terrainLayer('aspect');
+const tracksGroup = L.featureGroup().addTo(map);
+
+L.control.layers({'Topo': topo, 'Satellite': sat},
+  {'Slope angle (zoom in)': slopeLayer, 'Aspect (zoom in)': aspectLayer, 'Ski tracks': tracksGroup},
+  {collapsed: false}).addTo(map);
+
+// ---- Legend ----
+const legend = L.control({position: 'bottomright'});
+legend.onAdd = () => { const d = L.DomUtil.create('div', 'legend'); d.style.display = 'none'; return d; };
+legend.addTo(map);
+function updateLegend() {
+  const el = legend.getContainer(); let h = '';
+  if (map.hasLayer(slopeLayer)) h += '<b>Slope</b><br>' + [['25–30°',SLOPE[4][1]],['30–35°',SLOPE[3][1]],['35–40°',SLOPE[2][1]],['40–45°',SLOPE[1][1]],['45°+',SLOPE[0][1]]]
+    .map(([t,c]) => `<i style="background:rgb(${c})"></i>${t}<br>`).join('');
+  if (map.hasLayer(aspectLayer)) h += '<b>Aspect (slope faces)</b><br>' + ASPECT_NAMES
+    .map((t,i) => `<i style="background:rgb(${ASPECT[i]})"></i>${t}`).join(' ');
+  el.innerHTML = h; el.style.display = h ? 'block' : 'none';
+}
+map.on('overlayadd overlayremove', updateLegend);
+
+// ---- Tracks ----
+const panel = document.getElementById('panel');
+const esc = s => String(s).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+const BASE = {color: '#d81b60', weight: 3, opacity: .95}, SEL = {color: '#00b8d4', weight: 5, opacity: 1};
+let selected = null;
+
+function select(t) {
+  if (selected) selected.line.setStyle(BASE);
+  selected = t; t.line.setStyle(SEL).bringToFront();
+  const s = t.stats, dur = s.duration_min == null ? null : `${Math.floor(s.duration_min/60)}h ${String(s.duration_min%60).padStart(2,'0')}m`;
+  const stat = (label, v) => v == null ? '' : `<div>${label}<b>${v}</b></div>`;
+  panel.innerHTML = `<button class="x" aria-label="Close">×</button><h2>${esc(t.name)}</h2><div class="stats">` +
+    stat('Date', s.date) + stat('Distance', s.distance_km + ' km') + stat('Up', s.gain_m + ' m') + stat('Down', s.loss_m + ' m') +
+    stat('High point', s.max_elev_m == null ? null : s.max_elev_m + ' m') + stat('Elapsed', dur) + '</div>' +
+    (t.photos.length ? '<div class="photos">' + t.photos.map(u => `<a href="${encodeURI(u)}" target="_blank"><img loading="lazy" src="${encodeURI(u)}" alt=""></a>`).join('') + '</div>' : '');
+  panel.style.display = 'block';
+  panel.querySelector('.x').onclick = deselect;
+}
+function deselect() { if (selected) selected.line.setStyle(BASE); selected = null; panel.style.display = 'none'; }
+map.on('click', deselect);
+
+fetch('tracks.json').then(r => r.json()).then(tracks => {
+  tracks.forEach(t => {
+    L.polyline(t.coords, {color: '#fff', weight: 6, opacity: .8, interactive: false}).addTo(tracksGroup);
+    t.line = L.polyline(t.coords, BASE).addTo(tracksGroup);
+    t.line.on('click', e => { L.DomEvent.stopPropagation(e); select(t); });
+  });
+  if (tracks.length) select(tracks[Math.floor(Math.random() * tracks.length)]);   // random track on load
+}).catch(() => {
+  const m = document.getElementById('msg');
+  m.textContent = 'Could not load tracks.json (open the site via GitHub Pages, not by double-clicking the file).';
+  m.style.display = 'block';
+});
+</script>
+</body>
+</html>

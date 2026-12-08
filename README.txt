@@ -1,0 +1,1 @@
+Put your .gpx files here. Photos go in a folder named like the GPX.
