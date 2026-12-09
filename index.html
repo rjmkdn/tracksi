@@ -102,6 +102,7 @@ function paint(bmp, z, y, kind) {
 
 // ---- Map ----
 // Name labels: text is drawn upright on screen, so it floats above the terrain instead of bending with it
+const TOPO_IDS = ['topo-bg', 'topo-land', 'topo-water', 'topo-waterway', 'topo-hill', 'topo-roads'];
 const NAME_IDS = ['peak-dot', 'road-major', 'road-minor', 'place-major', 'place-minor', 'peak-name'];
 const sym = (id, layer, filter, minzoom, layout, paint) => ({id, type: 'symbol', source: 'ofm', 'source-layer': layer, filter, minzoom,
   layout: Object.assign({'text-font': ['Noto Sans Regular'], 'text-padding': 2, 'text-pitch-alignment': 'viewport'}, layout),
@@ -114,15 +115,25 @@ const map = new maplibregl.Map({
     version: 8,
     glyphs: 'https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf',
     sources: {
-      topo: ras([esri + 'World_Terrain_Base/MapServer/tile/{z}/{y}/{x}'], {maxzoom: 13, attribution: 'Terrain base © Esri, USGS, NOAA'}),
       sat: ras([esri + 'World_Imagery/MapServer/tile/{z}/{y}/{x}'], {maxzoom: 17, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics'}),
       ofm: {type: 'vector', url: 'https://tiles.openfreemap.org/planet', attribution: '© OpenMapTiles, © OpenStreetMap contributors, OpenFreeMap'},
       slope: ras(['slope://{z}/{x}/{y}'], {minzoom: 9, maxzoom: 13, attribution: 'Terrain: AWS Terrain Tiles (Mapzen, NASA, USGS)'}),
       aspect: ras(['aspect://{z}/{x}/{y}'], {minzoom: 9, maxzoom: 13}),
-      dem: {type: 'raster-dem', tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], encoding: 'terrarium', tileSize: 256, maxzoom: 15}
+      dem: {type: 'raster-dem', tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], encoding: 'terrarium', tileSize: 256, maxzoom: 15, attribution: 'Terrain: AWS Terrain Tiles (Mapzen, NASA, USGS)'}
     },
     layers: [
-      {id: 'topo', type: 'raster', source: 'topo', layout: {visibility: 'none'}},
+      {id: 'topo-bg', type: 'background', layout: {visibility: 'none'}, paint: {'background-color': '#ece8dd'}},
+      {id: 'topo-land', type: 'fill', source: 'ofm', 'source-layer': 'landcover', layout: {visibility: 'none'},
+       paint: {'fill-color': ['match', ['get', 'class'], 'wood', '#bfd3a2', 'grass', '#d5e5bd', 'ice', '#f8fbff', 'rock', '#d8d2c6',
+                              'wetland', '#c5dcc0', 'sand', '#f0e6c0', 'farmland', '#e9ecc9', '#ece8dd']}},
+      {id: 'topo-water', type: 'fill', source: 'ofm', 'source-layer': 'water', layout: {visibility: 'none'}, paint: {'fill-color': '#9ec5ea'}},
+      {id: 'topo-waterway', type: 'line', source: 'ofm', 'source-layer': 'waterway', minzoom: 8, layout: {visibility: 'none'},
+       paint: {'line-color': '#9ec5ea', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, .5, 14, 2]}},
+      {id: 'topo-hill', type: 'hillshade', source: 'dem', layout: {visibility: 'none'},
+       paint: {'hillshade-exaggeration': .55, 'hillshade-illumination-anchor': 'map', 'hillshade-shadow-color': '#3b3322',
+               'hillshade-highlight-color': '#ffffff', 'hillshade-accent-color': '#5b5b5b'}},
+      {id: 'topo-roads', type: 'line', source: 'ofm', 'source-layer': 'transportation', minzoom: 7, layout: {visibility: 'none'},
+       filter: ['in', 'class', 'motorway', 'trunk', 'primary', 'secondary'], paint: {'line-color': '#c98a4b', 'line-width': 1.4}},
       {id: 'sat', type: 'raster', source: 'sat'},
       {id: 'slope', type: 'raster', source: 'slope', layout: {visibility: 'none'}, paint: {'raster-opacity': .55}},
       {id: 'aspect', type: 'raster', source: 'aspect', layout: {visibility: 'none'}, paint: {'raster-opacity': .55}},
@@ -164,7 +175,7 @@ function updateLegend() {
 }
 function applyLayers() {
   const base = document.querySelector('input[name=base]:checked').value;
-  show('topo', base === 'topo'); show('sat', base === 'sat');
+  TOPO_IDS.forEach(id => show(id, base === 'topo')); show('sat', base === 'sat');
   ['contours', 'contour-labels'].forEach(id => show(id, base === 'topo'));
   NAME_IDS.forEach(id => show(id, $('names').checked));
   show('slope', $('slope').checked); show('aspect', $('aspect').checked);
